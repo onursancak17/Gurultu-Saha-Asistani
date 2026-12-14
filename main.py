@@ -14,6 +14,7 @@ from secrets import token_hex
 from struct import iter_unpack, pack
 from unicodedata import normalize
 from zipfile import ZIP_DEFLATED, ZipFile
+from guide_assessment import show_guide_assessment, show_tonal, spectrum_consistency
 
 
 FREQUENCIES = (
@@ -575,8 +576,8 @@ def svl(config, data, file_stem=None):
     """Write the SVAN 971 1/3-octave logger format from App. B of the manual."""
     start_date, start_time = encoded_time(config.start)
     device_filename = slug(file_stem or config.name)[:8].encode("ascii")
-    # The reference encodes an empty description as a space followed by NUL padding.
-    description = b" ".ljust(130, b"\0")
+    # Mark the synthetic record in the fixed-width SVL description field.
+    description = b"SIMULATION - TRAINING / SOFTWARE TEST ONLY".ljust(130, b"\0")
 
     pc_header = b"SvanPC" + words([26, 32, 71] + [0] * 10)
     file_header = words([0x0E01]) + device_filename.ljust(8, b" ") + words(
@@ -778,7 +779,7 @@ def render_workspace(st):
     with st.sidebar:
         st.markdown("## Gürültü Saha Asistanı")
         page = work_field(st, st.radio, "page", "Menü", "Ana ekran",
-                          options=("Ana ekran", "Ölçüm oluştur", "Sonuçlar"), label_visibility="collapsed")
+                          options=("Ana ekran", "Ölçüm oluştur", "Sonuçlar", "Bakanlık kılavuzu"), label_visibility="collapsed")
         st.caption("SVAN 971 · Simülasyon")
         st.button("Sıfırla", key="reset_workspace", on_click=reset_workspace, args=(st,),
                   help="Bu tarayıcıdaki formu ve son simülasyon sonucunu temizler.")
@@ -794,6 +795,9 @@ def render_workspace(st):
     failed_upgrade = st.session_state.get("noise_spectrum_upgrade_failure")
     if saved_run and failed_upgrade and failed_upgrade[0] == saved_run["seed"]:
         st.warning(f"Kayıtlı çalışmada spektrum güncellenemedi. {failed_upgrade[1]}")
+    if page == "Bakanlık kılavuzu":
+        show_guide_assessment(st)
+        return
     if page == "Sonuçlar":
         st.fragment(show_results)(st)
         return
@@ -814,7 +818,7 @@ def render_workspace(st):
     profile_changed = saved_run is not None and (
         saved_run["inputs"].get("reference_spectrum", False) != inputs["reference_spectrum"]
     )
-    if st.button("Ölçüm Yap", type="primary", use_container_width=True) or limit_changed or filter_changed or profile_changed:
+    if st.button("Simülasyon oluştur", type="primary", use_container_width=True) or limit_changed or filter_changed or profile_changed:
         if inputs["calibration_at"] is None:
             st.error("Kalibrasyon tarihini seç ve saati HH:MM veya HH:MM:SS biçiminde gir.")
             return
@@ -1287,6 +1291,7 @@ def show_receiver_assessment(st, rows):
         return
     section(st, "Alıcı önünde ses var · 63–250 Hz")
     st.caption("Simülasyon değerlendirmesi · ÇGK Yönetmeliği Ek-2 Tablo 1 · TS ISO 1996-2 Madde 10.4")
+    st.caption("Bu yedi bant kontrolü tonalite ve EK-V düşük frekans düzeltmesinden ayrıdır. Cihazın SVL dönem ayarları ile Türkiye zaman dilimleri aynı değildir.")
     for records in selected_points.values():
         background = [None] * len(MUSIC_BANDS)
         background_start = None
@@ -1417,7 +1422,33 @@ def show_results(st):
             width="stretch", key=f"noise_spectrum_{chart_key}",
         )
         st.dataframe(spectrum, hide_index=True)
-    st.download_button("Simülasyon SVL dosyasını indir", file_bytes, filename,
+        check = spectrum_consistency(
+            [level / 100 for level in average_bands(data)], A_WEIGHT, C_WEIGHT,
+            config.spectrum_filter, average_centi(data.a) / 100,
+            average_centi(data.c) / 100, censored=bool(data.octave_floor),
+        )
+        if check:
+            st.caption("Enerji tutarlılığı · 31 bant toplamı / profil Leq farkı (dB)")
+            a_col, c_col = st.columns(2)
+            a_col.metric("A toplamı − LAeq", f"{check['A farkı']:+.2f}")
+            c_col.metric("C toplamı − LCeq", f"{check['C farkı']:+.2f}")
+            if check["Alt sınır etkisi"]:
+                st.info("A bantlarının gösterim alt sınırı enerji toplamını etkileyebilir; farklar otomatik düzeltilmez.")
+            if max(abs(check["A farkı"]), abs(check["C farkı"])) > 0.5:
+                st.warning("Enerji toplamında >0,5 dB fark: model iç tutarlılığı kontrol edilmeli. Bu eşik yazılım kontrolüdür, mevzuat toleransı değildir.")
+    with st.expander("Bakanlık EK-V · Tonalite analizi (simülasyon)"):
+        levels = {}
+        for index, (hz, level) in enumerate(zip(FREQUENCIES, average_bands(data))):
+            if data.octave_floor and level <= data.octave_floor:
+                continue
+            correction = A_WEIGHT[index] if config.spectrum_filter == "Z" else 0
+            levels[hz] = round(level / 100 + correction, 2)
+        if config.spectrum_filter == "Z":
+            st.caption("Z bantları, Tablo 2.3 A ağırlık katsayıları ile analiz için dönüştürüldü; SVL değişmedi.")
+        elif data.octave_floor:
+            st.caption("Gösterim alt sınırındaki bantlar karara dahil edilmedi; alt sınır ortalamaları etkileyebilir.")
+        show_tonal(st, levels, config.seconds, simulated=True)
+    st.download_button("Simülasyon SVL dosyasını indir", file_bytes, f"SIM_{filename}",
                        "application/octet-stream", use_container_width=True, on_click="ignore")
     if len(rows) > 1:
         archive = BytesIO()
@@ -1432,10 +1463,11 @@ def show_results(st):
                     repeats_by_point[point_number] = repeat_number
                     if repeat_number > 1:
                         member = f"Tekrar {repeat_number}/{member}"
-                bundle.writestr(member, payload)
+                path, separator, basename = member.rpartition("/")
+                bundle.writestr(f"{path}{separator}SIM_{basename}", payload)
         archive_name = download_plant_name(saved_inputs.get("plant", "SIMULASYON_SVL"))
         st.download_button("Tüm simülasyon kayıtlarını indir", archive.getvalue(),
-                           f"{archive_name}.zip", "application/zip",
+                           f"SIM_{archive_name}.zip", "application/zip",
                            use_container_width=True, on_click="ignore")
     st.caption("Simülasyon verisi · Eğitim ve yazılım testi")
     selection_storage = st.components.v2.component("noise_workspace_storage", js=WORKSPACE_STORAGE)
