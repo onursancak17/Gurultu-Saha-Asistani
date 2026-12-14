@@ -14,6 +14,7 @@ from secrets import token_hex
 from struct import iter_unpack, pack
 from unicodedata import normalize
 from zipfile import ZIP_DEFLATED, ZipFile
+from guide_assessment import show_guide_assessment, show_tonal
 
 
 FREQUENCIES = (
@@ -778,7 +779,7 @@ def render_workspace(st):
     with st.sidebar:
         st.markdown("## Gürültü Saha Asistanı")
         page = work_field(st, st.radio, "page", "Menü", "Ana ekran",
-                          options=("Ana ekran", "Ölçüm oluştur", "Sonuçlar"), label_visibility="collapsed")
+                          options=("Ana ekran", "Ölçüm oluştur", "Sonuçlar", "Bakanlık kılavuzu"), label_visibility="collapsed")
         st.caption("SVAN 971 · Simülasyon")
         st.button("Sıfırla", key="reset_workspace", on_click=reset_workspace, args=(st,),
                   help="Bu tarayıcıdaki formu ve son simülasyon sonucunu temizler.")
@@ -794,6 +795,9 @@ def render_workspace(st):
     failed_upgrade = st.session_state.get("noise_spectrum_upgrade_failure")
     if saved_run and failed_upgrade and failed_upgrade[0] == saved_run["seed"]:
         st.warning(f"Kayıtlı çalışmada spektrum güncellenemedi. {failed_upgrade[1]}")
+    if page == "Bakanlık kılavuzu":
+        show_guide_assessment(st)
+        return
     if page == "Sonuçlar":
         st.fragment(show_results)(st)
         return
@@ -814,7 +818,7 @@ def render_workspace(st):
     profile_changed = saved_run is not None and (
         saved_run["inputs"].get("reference_spectrum", False) != inputs["reference_spectrum"]
     )
-    if st.button("Ölçüm Yap", type="primary", use_container_width=True) or limit_changed or filter_changed or profile_changed:
+    if st.button("Simülasyon oluştur", type="primary", use_container_width=True) or limit_changed or filter_changed or profile_changed:
         if inputs["calibration_at"] is None:
             st.error("Kalibrasyon tarihini seç ve saati HH:MM veya HH:MM:SS biçiminde gir.")
             return
@@ -1417,6 +1421,18 @@ def show_results(st):
             width="stretch", key=f"noise_spectrum_{chart_key}",
         )
         st.dataframe(spectrum, hide_index=True)
+    with st.expander("Bakanlık EK-V · Tonalite analizi (simülasyon)"):
+        levels = {}
+        for index, (hz, level) in enumerate(zip(FREQUENCIES, average_bands(data))):
+            if data.octave_floor and level <= data.octave_floor:
+                continue
+            correction = A_WEIGHT[index] if config.spectrum_filter == "Z" else 0
+            levels[hz] = round(level / 100 + correction, 2)
+        if config.spectrum_filter == "Z":
+            st.caption("Z bantları, Tablo 2.3 A ağırlık katsayıları ile analiz için dönüştürüldü; SVL değişmedi.")
+        elif data.octave_floor:
+            st.caption("Gösterim alt sınırındaki bantlar karara dahil edilmedi; alt sınır ortalamaları etkileyebilir.")
+        show_tonal(st, levels, config.seconds, simulated=True)
     st.download_button("Simülasyon SVL dosyasını indir", file_bytes, filename,
                        "application/octet-stream", use_container_width=True, on_click="ignore")
     if len(rows) > 1:
