@@ -1448,7 +1448,7 @@ def show_results(st):
         elif data.octave_floor:
             st.caption("Gösterim alt sınırındaki bantlar karara dahil edilmedi; alt sınır ortalamaları etkileyebilir.")
         show_tonal(st, levels, config.seconds, simulated=True)
-    st.download_button("Simülasyon SVL dosyasını indir", file_bytes, f"SIM_{filename}",
+    st.download_button("Simülasyon SVL dosyasını indir", file_bytes, filename,
                        "application/octet-stream", use_container_width=True, on_click="ignore")
     if len(rows) > 1:
         archive = BytesIO()
@@ -1463,11 +1463,10 @@ def show_results(st):
                     repeats_by_point[point_number] = repeat_number
                     if repeat_number > 1:
                         member = f"Tekrar {repeat_number}/{member}"
-                path, separator, basename = member.rpartition("/")
-                bundle.writestr(f"{path}{separator}SIM_{basename}", payload)
+                bundle.writestr(member, payload)
         archive_name = download_plant_name(saved_inputs.get("plant", "SIMULASYON_SVL"))
         st.download_button("Tüm simülasyon kayıtlarını indir", archive.getvalue(),
-                           f"SIM_{archive_name}.zip", "application/zip",
+                           f"{archive_name}.zip", "application/zip",
                            use_container_width=True, on_click="ignore")
     st.caption("Simülasyon verisi · Eğitim ve yazılım testi")
     selection_storage = st.components.v2.component("noise_workspace_storage", js=WORKSPACE_STORAGE)
