@@ -1,0 +1,18 @@
+name: Guide regression tests
+on:
+  push:
+    branches: [bakanlik-kilavuzu-ek-v]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m py_compile main.py guide_assessment.py test_guide_assessment.py
+      - run: python -m unittest -v test_guide_assessment
