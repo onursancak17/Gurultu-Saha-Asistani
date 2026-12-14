@@ -80,6 +80,37 @@ def low_frequency_correction(laeq, lceq, audible=None):
         return None
     return 5.0 if audible else 0.0
 
+def energy_mean(levels, durations=None):
+    """Enerji ortalaması; eşit olmayan sürelerde zaman ağırlığı (s.18, EK-IV)."""
+    values = list(levels)
+    weights = [1.0]*len(values) if durations is None else list(durations)
+    if not values or len(values)!=len(weights) or not all(map(valid, values+weights)):
+        return None
+    if any(float(w)<=0 for w in weights):
+        return None
+    highest=max(map(float, values))
+    return highest+10*log10(sum(float(w)*10**((float(v)-highest)/10)
+                                for v,w in zip(values,weights))/sum(map(float,weights)))
+
+def energy_sum(levels):
+    values=list(levels)
+    if not values or not all(map(valid,values)):
+        return None
+    highest=max(map(float,values))
+    return highest+10*log10(sum(10**((float(v)-highest)/10) for v in values))
+
+def spectrum_consistency(levels, a_weights, c_weights, weighting, laeq, lceq, censored=False):
+    """Kontrol amaçlı bant enerji toplamı; düzeltme ya da uygunluk kararı değildir."""
+    levels=list(levels)
+    if len(levels)!=len(a_weights) or len(levels)!=len(c_weights) or not all(map(valid,levels)):
+        return None
+    if weighting not in ("A","Z") or not valid(laeq) or not valid(lceq):
+        return None
+    a=energy_sum([v+(aw if weighting=="Z" else 0) for v,aw in zip(levels,a_weights)])
+    c=energy_sum([v+cw-(aw if weighting=="A" else 0) for v,aw,cw in zip(levels,a_weights,c_weights)])
+    return {"A":a, "C":c, "A farkı":a-laeq, "C farkı":c-lceq,
+            "Alt sınır etkisi":bool(censored)}
+
 def show_tonal(st, levels, seconds, *, simulated=False):
     rows = tonal_analysis(levels)
     tones = [r["Hz"] for r in rows if r["Sonuç"]=="Tonal"]
@@ -108,8 +139,14 @@ def show_guide_assessment(st):
         st.text_input("Cihaz / seri numarası / kalibratör", key="guide_device")
         st.text_input("Ölçüm tarihi, saati, kaynak işletim koşulları", key="guide_time")
         c1,c2=st.columns(2)
-        c1.number_input("Ön kalibrasyon (dB)", value=None, key="guide_cal_before")
-        c2.number_input("Son kalibrasyon (dB)", value=None, key="guide_cal_after")
+        before=c1.number_input("Ön kalibrasyon (dB)", value=None, key="guide_cal_before")
+        after=c2.number_input("Son kalibrasyon (dB)", value=None, key="guide_cal_after")
+        if valid(before) and valid(after):
+            st.write(f"Ön/son kalibrasyon farkı: {abs(after-before):.2f} dB")
+        else:
+            st.warning("Her ölçüm serisi öncesi ve sonrası kalibrasyon kaydı gerekli (s.26–27,67).")
+        st.text_input("Ses ölçer ve kalibratör periyodik kalibrasyon tarihleri",key="guide_cal_dates")
+        st.caption("Kılavuz EK-II: kalibratör için 1 yıl, ses ölçer için 2 yıl tavsiye edilir. Kabul toleransı kullanılan güncel standarda göre doğrulanmalıdır.")
         place=st.radio("Ölçüm ortamı", ["Dış ortam","İç ortam"], key="guide_place")
         c1,c2=st.columns(2)
         h=c1.number_input("Mikrofon yüksekliği (m)", min_value=0.0,value=None,key="guide_height")
@@ -117,14 +154,24 @@ def show_guide_assessment(st):
         if place=="Dış ortam":
             wind=c1.number_input("Rüzgâr hızı (m/s)",min_value=0.0,value=None,key="guide_wind")
             rain=c2.checkbox("Yağış var",key="guide_rain")
-            if (wind is not None and wind>5) or rain:
-                st.warning("Kılavuz s.48–50: yağış veya >5 m/s rüzgâr için ölçüm uygunluğu kontrol edilmeli; istisna varsa raporlayın.")
+            if rain:
+                st.error("Kılavuz s.50: yağış sırasında ölçüm yapılmamalı.")
+            if wind is not None and wind>5:
+                st.warning("Kılavuz s.48: >5 m/s rüzgârda ölçüm yapılmamalı; yüksek seviyeli ses ve rüzgâr santrali istisnaları raporlanmalı.")
+            st.checkbox("Rüzgârlık kullanıldı",key="guide_windscreen")
             if h is not None and not 1.2<=h<=1.5:
                 st.warning("Genel dış ortam mikrofon yüksekliği 1,2–1,5 m; istisnayı kaydedin.")
             if d is not None and d<3.5:
                 st.warning("Yansıtıcı yüzey için genel mesafe 3,5 m. Alan yetersizse 1 m ve −2,5 dB düzeltmesi; baskın ton istisnasını uzman değerlendirmeli.")
         else:
+            rain=False
             st.caption("Genel iç ortam: en az 3 nokta; yüzeylerden 0,5–1 m, açıklıklardan 1–1,5 m, noktalar arasında ≥0,7 m. Düşük frekans için köşe ölçümü; s.37,84.")
+            n=st.number_input("İç ortam ölçüm noktası sayısı",min_value=1,value=3,step=1,key="guide_n")
+            spread=st.number_input("Noktalar arası en büyük fark (dBA)",min_value=0.0,value=None,key="guide_spread")
+            if n<3:
+                st.warning("Genel kural en az 3 nokta; yalnız A ağırlıklı ve düşük frekans etkisi önemsizse istisna değerlendirilebilir.")
+            if spread is not None and spread>5 and n<5:
+                st.warning("Noktalar arası fark 5 dBA'yı geçerse kılavuz 5 ölçüm noktası öngörür.")
         st.text_area("Saha notu: sıcaklık, nem, rüzgâr yönü, kroki, kaynak-alıcı, süre gerekçesi, istisnalar",key="guide_notes")
     st.markdown("**Kaynak ve arka plan · s.47**")
     a,b,c=st.columns(3)
@@ -138,8 +185,14 @@ def show_guide_assessment(st):
             st.warning("Fark <3 dB: kaynak ayırt edilemiyor; yeni ölçüm / nokta gerekli.")
         else:
             st.metric("Saf kaynak LAeq (dB(A))",f"{source:.2f}")
+    if minutes<5:
+        st.warning("Normal ölçümlerde önerilen minimum 5 dk; genel tercih 10 dk (s.39–40).")
+    variable_music=st.checkbox("Kararlı olmayan eğlence gürültüsü",key="guide_music")
+    if variable_music and minutes<10:
+        st.warning("Kararlı olmayan eğlence gürültüsünde mümkünse 10 dk altına inilmemeli (s.40).")
+    st.caption("Kaynak açık/kapalı: mümkünse aynı nokta, zaman dilimi ve karşılaştırılabilir koşullar; L90 yalnız s.43'teki özel koşullarda alternatif olabilir.")
     st.markdown("**Tonalite · A ağırlıklı 1/3 oktav Leq**")
-    st.caption("20 ve 12.500 Hz, sınırdaki 25 ve 10.000 Hz bantlarının komşuları için gereklidir. Ölçüm alt sınırındaki veya geçersiz bantları boş bırakın.")
+    st.caption("20 ve 12.500 Hz, sınırdaki 25 ve 10.000 Hz bantlarının komşuları için gereklidir. Ölçüm alt sınırındaki veya geçersiz bantları boş bırakın. Tonların incelenen kaynağa ait olduğunu doğrulayın; oda modları ve cephe yansıması sonucu etkileyebilir.")
     table=st.data_editor(pd.DataFrame({"Hz":list(BANDS),"Leq dB(A)":[float("nan")]*len(BANDS)}),
         disabled=["Hz"],hide_index=True,key="guide_spectrum",
         column_config={"Leq dB(A)":st.column_config.NumberColumn(format="%.2f")})
@@ -167,6 +220,12 @@ def show_guide_assessment(st):
         st.info("Duyulabilirlik doğrulanmadan düşük frekans düzeltmesi kesinleştirilemez.")
     st.markdown("**Etkilenim seviyesi (LR) · s.77,83**")
     confirmed=st.checkbox("Veriler aynı kaynağa ait, karşılaştırılabilir ve geçerli; karakteristikler kaynağa atfedildi.",key="guide_confirm")
+    if rain:
+        st.error("Dış ortamda yağışlı ölçüm için LR kesinleştirilmez.")
+        return
+    if not (valid(before) and valid(after)):
+        st.info("Ön ve son kalibrasyon kayıtları eksik; LR kesinleştirilmez.")
+        return
     if source is None or any(v is None for v in (kt,ki,kl)) or not confirmed:
         st.info("LR için saf kaynak, üç karakteristik değerlendirmesi ve veri doğrulaması gerekli.")
         return
